@@ -139,9 +139,9 @@ if_stmt
 
 elsif_list
     : KW_ELSIF expr ENDL stmt_list
-        { $$ = create_elsif_single($2, $4); }
+        { $$ = create_arg_list(create_elsif_single($2, $4)); }
     | elsif_list KW_ELSIF expr ENDL stmt_list
-        { $$ = $1; }
+        { $$ = create_arg_list_append($1, create_elsif_single($3, $5)); }
     ;
 
 // UNLESS
@@ -237,7 +237,7 @@ expr
     | '-' expr %prec UMINUS         { $$ = create_unop(OPC_NEG, $2); }
     | '+' expr %prec UMINUS         { $$ = create_unop(OPC_POS, $2); }
     | expr '?' expr ':' expr        { $$ = create_ternary($1, $3, $5); }
-    | expr '=' expr                 { $$ = create_assign(OPC_ADD, $1, $3); }
+    | expr '=' expr                 { $$ = create_assign(OPC_ASSIGN, $1, $3); }
     | expr OP_PLUS_ASSIGN expr      { $$ = create_assign(OPC_PLUS_ASSIGN, $1, $3); }
     | expr OP_MINUS_ASSIGN expr     { $$ = create_assign(OPC_MINUS_ASSIGN, $1, $3); }
     | expr OP_MUL_ASSIGN expr       { $$ = create_assign(OPC_MUL_ASSIGN, $1, $3); }
@@ -275,7 +275,12 @@ primary
 // ARRAYS
 array_literal
     : '[' ']'                       { $$ = create_array(NULL, 0); }
-    | '[' expr_list ']'             { $$ = create_array(NULL, 0); }
+    | '[' expr_list ']'
+        {
+            NArgList *list = (NArgList *)$2;
+            $$ = create_array(list->items, list->count);
+            free(list);
+        }
     ;
 
 // HASHES
@@ -311,8 +316,8 @@ call_expr
     ;
 
 expr_list
-    : expr                          { $$ = $1; }
-    | expr_list ',' expr            { $$ = $1; }
+    : expr                          { $$ = create_arg_list($1); }
+    | expr_list ',' expr            { $$ = create_arg_list_append($1, $3); }
     ;
 
 // BLOCKS
@@ -371,6 +376,7 @@ static const char *printOp(OpCode op) {
         case OPC_MINUS_ASSIGN: return "-=";
         case OPC_MUL_ASSIGN: return "*=";
         case OPC_DIV_ASSIGN: return "/=";
+        case OPC_ASSIGN: return "=";
         default: return "?";
     }
 }
@@ -398,6 +404,8 @@ static int printDotNode(FILE *out, Node *n, int parent_id) {
         fprintf(out, "    node%d [label=\"float %f\"];\n", my_id, ((NFloat *)n)->value); break;
     case N_STRING:
         fprintf(out, "    node%d [label=\"string '%s'\"];\n", my_id, ((NString *)n)->value); break;
+    case N_STRING_SQ:
+        fprintf(out, "    node%d [label=\"string_sq %s\"];\n", my_id, ((NString *)n)->value); break;
     case N_SYMBOL:
         fprintf(out, "    node%d [label=\"symbol :%s\"];\n", my_id, ((NSymbol *)n)->value); break;
     case N_TRUE: fprintf(out, "    node%d [label=\"true\"];\n", my_id); break;
@@ -475,6 +483,11 @@ static int printDotNode(FILE *out, Node *n, int parent_id) {
         printDotNode(out, r->to, my_id);
         break;
     }
+    case N_ARRAY: {
+        NArray *a = (NArray *)n;
+        for (int i = 0; i < a->count; i++) printDotNode(out, a->items[i], my_id);
+        break;
+    }
     case N_HASH: {
         NHash *h = (NHash *)n; int i;
         for (i = 0; i < h->count; i++) printDotNode(out, h->pairs[i], my_id);
@@ -515,6 +528,8 @@ static int printDotNode(FILE *out, Node *n, int parent_id) {
         NIf *i = (NIf *)n;
         printDotNode(out, i->cond, my_id);
         printDotNode(out, i->body, my_id);
+        for (int k = 0; k < i->elsif_count; k++)
+            printDotNode(out, i->elsifs[k], my_id);
         if (i->else_body) printDotNode(out, i->else_body, my_id);
         break;
     }
@@ -562,6 +577,24 @@ static int printDotNode(FILE *out, Node *n, int parent_id) {
         NElsif *e = (NElsif *)n;
         printDotNode(out, e->cond, my_id);
         printDotNode(out, e->body, my_id);
+        break;
+    }
+    case N_PARAM_LIST: {
+        NParamList *pl = (NParamList *)n;
+        for (int i = 0; i < pl->count; i++) {
+            int child_id = node_id_counter++;
+            fprintf(out, "    node%d [label=\"param %s\"];\n", child_id, pl->names[i]);
+            fprintf(out, "    node%d -> node%d;\n", my_id, child_id);
+        }
+        break;
+    }
+    case N_BLOCK_PARAMS: {
+        NBlockParams *bp = (NBlockParams *)n;
+        for (int i = 0; i < bp->count; i++) {
+            int child_id = node_id_counter++;
+            fprintf(out, "    node%d [label=\"block_param %s\"];\n", child_id, bp->names[i]);
+            fprintf(out, "    node%d -> node%d;\n", my_id, child_id);
+        }
         break;
     }
     case N_ARG_LIST: {

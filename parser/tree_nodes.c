@@ -334,8 +334,17 @@ Node *create_if(Node *cond, Node *body, Node *elsifs, Node *else_body) {
     n->body = body;
     n->elsifs = NULL;
     n->elsif_count = 0;
+    if (elsifs && elsifs->type == N_ARG_LIST) {
+        NArgList *list = (NArgList *)elsifs;
+        n->elsifs = list->items;
+        n->elsif_count = list->count;
+        free(list);
+    } else if (elsifs) {
+        n->elsifs = (Node **)xmalloc(sizeof(Node *));
+        n->elsifs[0] = elsifs;
+        n->elsif_count = 1;
+    }
     n->else_body = else_body;
-    (void)elsifs;
     return (Node *)n;
 }
 
